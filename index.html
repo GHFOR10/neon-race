@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#05030d">
+<meta name="description" content="مسابقه نئونی — بازی مسابقه‌ای سه‌بعدی در شهر نئونی، ساختهٔ غفور مدیرزاده">
+<title>مسابقه نئونی</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div id="app">
+  <canvas id="scene"></canvas>
+
+  <!-- ============ نوار وضعیت بازی ============ -->
+  <div id="hud" class="hidden" aria-hidden="true">
+    <div class="pill">
+      <span class="pill-label">امتیاز</span>
+      <span class="pill-value" id="hud-score">۰</span>
+    </div>
+    <div class="pill pill-coin">
+      <span class="pill-label">سکه</span>
+      <span class="pill-value" id="hud-coins">۰</span>
+    </div>
+    <div class="pill pill-speed">
+      <span class="pill-label">سرعت</span>
+      <span class="pill-value" id="hud-speed">۰</span>
+    </div>
+  </div>
+
+  <!-- ============ دکمه‌های لمسی ============ -->
+  <div id="controls" class="hidden">
+    <button type="button" id="btn-left" class="pad pad-left" aria-label="رفتن به لاین چپ">◀</button>
+    <button type="button" id="btn-right" class="pad pad-right" aria-label="رفتن به لاین راست">▶</button>
+  </div>
+
+  <!-- ============ صفحهٔ لودینگ ============ -->
+  <section id="loading" class="screen">
+    <div class="halo"></div>
+    <div class="loader-inner">
+      <div class="dev-name">غفور مدیرزاده</div>
+      <div class="dev-role">سازنده‌ی بازی</div>
+      <div class="load-bar"><div class="load-fill" id="load-fill"></div></div>
+      <div class="load-text" id="load-text">در حال بارگذاری… ۰٪</div>
+      <div class="load-hint">مسابقه نئونی</div>
+    </div>
+  </section>
+
+  <!-- ============ صفحهٔ شروع ============ -->
+  <section id="start" class="screen hidden">
+    <div class="panel">
+      <h1 class="game-title">مسابقه نئونی</h1>
+      <p class="game-sub">مسابقه‌ای سه‌بعدی در دلِ شهرِ نئونی</p>
+
+      <div class="best-row">
+        <span>بهترین امتیاز شما</span>
+        <strong id="start-best">۰</strong>
+      </div>
+
+      <button type="button" id="btn-start" class="big-btn">شروع بازی</button>
+
+      <ul class="guide">
+        <li>سمت چپ یا راست صفحه را لمس کنید تا ماشین لاین عوض کند.</li>
+        <li>کلیدهای جهت‌دار ← و → هم کار می‌کنند.</li>
+        <li>سکه‌های نئونی را جمع کنید و از ماشین‌های روبه‌رو دوری کنید.</li>
+      </ul>
+
+      <div class="credit">ساختهٔ غفور مدیرزاده</div>
+    </div>
+  </section>
+
+  <!-- ============ صفحهٔ پایان ============ -->
+  <section id="over" class="screen hidden">
+    <div class="panel panel-over">
+      <h2 class="over-title">بازی تمام شد</h2>
+      <p class="over-sub">به دیوار نئونی خوردی!</p>
+
+      <div class="stats">
+        <div class="stat stat-main">
+          <span>امتیاز</span>
+          <strong id="over-score">۰</strong>
+        </div>
+        <div class="stat">
+          <span>سکه‌ها</span>
+          <strong id="over-coins">۰</strong>
+        </div>
+        <div class="stat">
+          <span>مسافت</span>
+          <strong id="over-dist">۰</strong>
+        </div>
+        <div class="stat">
+          <span>بهترین امتیاز</span>
+          <strong id="over-best">۰</strong>
+        </div>
+      </div>
+
+      <div id="new-record" class="new-record hidden">رکورد جدید زدی! 🎉</div>
+
+      <button type="button" id="btn-again" class="big-btn">دوباره بازی کن</button>
+      <button type="button" id="btn-menu" class="ghost-btn">منوی اصلی</button>
+    </div>
+  </section>
+
+  <div id="flash" aria-hidden="true"></div>
+</div>
+
+<script src="logic.js"></script>
+<script src="vendor/three.min.js"></script>
+<script src="game.js"></script>
+</body>
+</html>
