@@ -97,6 +97,7 @@
   var buildings = [];
   var dashes = [];
   var obstacles = [];
+  var playerParts = null;
   var coinList = [];
   var bursts = [];
 
@@ -205,8 +206,8 @@
     scene.fog = new THREE.Fog(0x08050f, CFG.fogNear, CFG.fogFar);
 
     camera = new THREE.PerspectiveCamera(68, window.innerWidth / Math.max(1, window.innerHeight), 0.1, 700);
-    camera.position.set(0, 3.6, 7.2);
-    camera.lookAt(0, 1.1, -18);
+    camera.position.set(0, 3.05, 6.5);
+    camera.lookAt(0, 1.0, -17);
 
     scene.add(new THREE.HemisphereLight(0x9c86ff, 0x160a2a, 1.2));
     var dirLight = new THREE.DirectionalLight(0xbfe9ff, 0.8);
@@ -371,78 +372,349 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* ماشین‌ها                                                            */
+  /* ماشین‌ها — سوپراسپرت نئونی نسل جدید                                */
   /* ------------------------------------------------------------------ */
-  function buildCar(bodyColor, neon, isPlayer) {
-    var group = new THREE.Group();
+  var carAssets = null;
+  var carBoxCache = {};
 
-    var bodyMat = new THREE.MeshPhongMaterial({
-      color: bodyColor,
-      shininess: 90,
-      specular: 0x8fa8ff,
-      emissive: new THREE.Color(neon).multiplyScalar(0.16)
+  function carBoxGeo(w, h, d) {
+    var key = w + 'x' + h + 'x' + d;
+    if (!carBoxCache[key]) { carBoxCache[key] = new THREE.BoxGeometry(w, h, d); }
+    return carBoxCache[key];
+  }
+
+  /* نمای کناری بدنه: محور افقی طول و محور عمودی ارتفاع */
+  function hullShape() {
+    var s = new THREE.Shape();
+    s.moveTo(-1.50, 0.24);
+    s.lineTo(-0.70, 0.22);
+    s.lineTo(0.70, 0.22);
+    s.lineTo(1.40, 0.28);
+    s.lineTo(1.62, 0.42);
+    s.lineTo(1.56, 0.70);
+    s.lineTo(1.28, 0.80);
+    s.lineTo(0.94, 0.90);
+    s.lineTo(0.30, 0.88);
+    s.lineTo(-0.22, 0.64);
+    s.lineTo(-0.70, 0.58);
+    s.lineTo(-1.36, 0.52);
+    s.lineTo(-1.62, 0.28);
+    s.closePath();
+    return s;
+  }
+
+  /* بدنهٔ سه‌بعدی: اکسترود پروفیل + باریک‌شدن و گنبدی‌شدن */
+  function buildHullGeometry() {
+    var geo = new THREE.ExtrudeGeometry(hullShape(), {
+      depth: 1.28,
+      bevelEnabled: true,
+      bevelThickness: 0.17,
+      bevelSize: 0.07,
+      bevelSegments: 3,
+      curveSegments: 4,
+      steps: 1
     });
 
-    var body = new THREE.Mesh(new THREE.BoxGeometry(1.66, 0.44, 3.2), bodyMat);
-    body.position.y = 0.54;
-    group.add(body);
+    var midW = 0.64;                 /* مرکز محور عرض پیش از چرخش */
+    var pos = geo.attributes.position;
+    for (var i = 0; i < pos.count; i++) {
+      var x = pos.getX(i);
+      var y = pos.getY(i);
+      var z = pos.getZ(i);
 
-    var nose = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.26, 0.9), bodyMat);
-    nose.position.set(0, 0.44, -1.62);
-    group.add(nose);
+      /* فرم قطره‌ای: دماغهٔ باریک و انتهای پهن */
+      var front = Math.max(0, -x - 0.25) / 1.40;
+      var rear = Math.max(0, x - 0.55) / 1.15;
+      var wf = 1 - 0.30 * front * front - 0.16 * rear * rear;
+      z = midW + (z - midW) * wf;
 
-    var cabin = new THREE.Mesh(
-      new THREE.BoxGeometry(1.3, 0.4, 1.45),
-      new THREE.MeshPhongMaterial({ color: 0x0a1024, shininess: 150, specular: 0xaad4ff, emissive: 0x0b1a33 })
-    );
-    cabin.position.set(0, 0.94, 0.15);
-    group.add(cabin);
+      /* خمیدگی سقف و کاپوت */
+      var p = Math.min(1, Math.abs(z - midW) / (midW + 0.17));
+      var k = Math.max(0, Math.min(1, (y - 0.32) / 0.46));
+      y -= 0.15 * p * p * k;
 
-    var spoiler = new THREE.Mesh(new THREE.BoxGeometry(1.54, 0.09, 0.34), bodyMat);
-    spoiler.position.set(0, 1.0, 1.46);
-    group.add(spoiler);
+      pos.setXYZ(i, x, y, z);
+    }
 
-    var headMat = new THREE.MeshBasicMaterial({ color: 0xeafcff });
-    var tailColor = isPlayer ? 0xff2f5f : 0xff2fd0;
+    geo.rotateY(-Math.PI / 2);
+    geo.translate(midW, 0, 0);
+    geo.computeVertexNormals();
+    return geo;
+  }
+
+  /* هندسه‌های مشترک همهٔ ماشین‌ها (یک‌بار ساخته می‌شوند) */
+  function buildCarAssets() {
+    var tire = new THREE.CylinderGeometry(0.30, 0.30, 0.28, 20, 1);
+    tire.rotateZ(Math.PI / 2);
+
+    var rim = new THREE.CylinderGeometry(0.20, 0.20, 0.295, 16, 1);
+    rim.rotateZ(Math.PI / 2);
+
+    var hub = new THREE.CylinderGeometry(0.065, 0.065, 0.31, 8, 1);
+    hub.rotateZ(Math.PI / 2);
+
+    var ring = new THREE.TorusGeometry(0.212, 0.025, 6, 20);
+    ring.rotateY(Math.PI / 2);
+
+    var arch = new THREE.TorusGeometry(0.345, 0.048, 6, 16, Math.PI);
+    arch.rotateY(Math.PI / 2);
+
+    var canopy = new THREE.SphereGeometry(1, 18, 10, 0, Math.PI * 2, 0, Math.PI / 2);
+
+    var under = new THREE.PlaneGeometry(2.8, 4.8);
+    under.rotateX(-Math.PI / 2);
+
+    var beam = new THREE.PlaneGeometry(0.95, 6.2);
+    beam.rotateX(-Math.PI / 2);
+
+    var exhaust = new THREE.CylinderGeometry(0.062, 0.062, 0.16, 10, 1);
+    exhaust.rotateX(Math.PI / 2);
+
+    carAssets = {
+      hull: buildHullGeometry(),
+      tire: tire, rim: rim, hub: hub, ring: ring, arch: arch,
+      canopy: canopy, under: under, beam: beam, exhaust: exhaust
+    };
+    return carAssets;
+  }
+
+  function glowSprite(color, opacity) {
+    return new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTexture(color),
+      color: color,
+      transparent: true,
+      opacity: opacity,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    }));
+  }
+
+  function buildCar(bodyColor, neon, isPlayer) {
+    var A = carAssets || buildCarAssets();
+    var group = new THREE.Group();
+    var wheels = [];
+    var flames = [];
+    var beams = [];
+
+    var paint = new THREE.MeshPhongMaterial({
+      color: bodyColor,
+      shininess: 145,
+      specular: 0xe2f4ff,
+      emissive: new THREE.Color(neon).multiplyScalar(isPlayer ? 0.10 : 0.17)
+    });
+    var carbon = new THREE.MeshPhongMaterial({
+      color: 0x0a0c15, shininess: 60, specular: 0x44597f
+    });
+    var glass = new THREE.MeshPhongMaterial({
+      color: 0x061024, shininess: 240, specular: 0xd8f2ff,
+      emissive: 0x0a1c33, transparent: true, opacity: 0.93
+    });
+    var metal = new THREE.MeshPhongMaterial({
+      color: 0xb2c9ea, shininess: 220, specular: 0xffffff
+    });
+    var rubber = new THREE.MeshPhongMaterial({
+      color: 0x08080f, shininess: 16, specular: 0x1c2140
+    });
+    var neonMat = new THREE.MeshBasicMaterial({ color: neon });
+    var headMat = new THREE.MeshBasicMaterial({ color: 0xecfeff });
+    var tailColor = isPlayer ? 0xff2f6a : 0xff2fd0;
     var tailMat = new THREE.MeshBasicMaterial({ color: tailColor });
+
+    function add(mesh, x, y, z) {
+      mesh.position.set(x, y, z);
+      group.add(mesh);
+      return mesh;
+    }
+    function box(w, h, d, mat, x, y, z) {
+      return add(new THREE.Mesh(carBoxGeo(w, h, d), mat), x, y, z);
+    }
+
+    /* --- بدنهٔ اصلی و کابین --- */
+    add(new THREE.Mesh(A.hull, paint), 0, 0, 0);
+
+    var canopy = new THREE.Mesh(A.canopy, glass);
+    canopy.scale.set(0.58, 0.35, 1.02);
+    add(canopy, 0, 0.80, 0.28);
+
+    /* --- بال عقب فعال --- */
+    box(0.075, 0.44, 0.11, carbon, -0.46, 0.85, 1.32);
+    box(0.075, 0.44, 0.11, carbon, 0.46, 0.85, 1.32);
+    box(1.32, 0.06, 0.44, carbon, 0, 1.10, 1.36);
+    box(1.24, 0.028, 0.05, neonMat, 0, 1.138, 1.15);
+
+    /* --- اسپلیتر جلو و دیفیوزر عقب --- */
+    box(1.54, 0.07, 0.44, carbon, 0, 0.17, -1.30);
+    box(1.40, 0.028, 0.06, neonMat, 0, 0.212, -1.48);
+    box(1.26, 0.14, 0.38, carbon, 0, 0.19, 1.40);
+    box(1.10, 0.022, 0.05, neonMat, 0, 0.115, 1.58);
+
+    /* --- دامن کناری نئونی (خط نور روی پهلو) --- */
+    box(0.045, 0.07, 1.74, neonMat, -0.828, 0.30, 0.02);
+    box(0.045, 0.07, 1.74, neonMat, 0.828, 0.30, 0.02);
+    box(0.10, 0.13, 1.45, carbon, -0.735, 0.235, 0.02);
+    box(0.10, 0.13, 1.45, carbon, 0.735, 0.235, 0.02);
+
+    /* --- چرخ‌ها با رینگ نئونی و قوس چرخ --- */
+    var wx = 0.76;
+    var wz = 1.06;
+    for (var wi = 0; wi < 4; wi++) {
+      var sx = wi % 2 === 0 ? -1 : 1;
+      var sz = wi < 2 ? -1 : 1;
+
+      var pivot = new THREE.Group();
+      var spin = new THREE.Group();
+      spin.add(new THREE.Mesh(A.tire, rubber));
+      spin.add(new THREE.Mesh(A.rim, metal));
+      spin.add(new THREE.Mesh(A.hub, metal));
+      var ring = new THREE.Mesh(A.ring, neonMat);
+      ring.position.x = sx * 0.155;
+      spin.add(ring);
+      pivot.add(spin);
+      pivot.userData.spin = spin;
+      pivot.position.set(sx * wx, 0.30, sz * wz);
+      group.add(pivot);
+      wheels.push(pivot);
+
+      var arch = new THREE.Mesh(A.arch, carbon);
+      arch.position.set(sx * (wx + 0.02), 0.30, sz * wz);
+      group.add(arch);
+    }
+
+    /* --- چراغ‌های باریک LED --- */
     for (var s = -1; s <= 1; s += 2) {
-      var head = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.14, 0.1), headMat);
-      head.position.set(s * 0.5, 0.58, -1.64);
-      group.add(head);
+      var head = box(0.34, 0.05, 0.09, headMat, s * 0.36, 0.455, -1.515);
+      head.rotation.x = -0.74;
+      head.rotation.y = s * 0.22;
+      head.rotation.z = s * -0.05;
 
-      var tail = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.12, 0.1), tailMat);
-      tail.position.set(s * 0.5, 0.62, 1.62);
-      group.add(tail);
+      var headGlow = glowSprite(0xbff4ff, 0.55);
+      headGlow.position.set(s * 0.40, 0.44, -1.62);
+      headGlow.scale.set(1.0, 0.7, 1);
+      group.add(headGlow);
     }
 
-    var stripMat = new THREE.MeshBasicMaterial({ color: neon });
-    for (var t = -1; t <= 1; t += 2) {
-      var strip = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.1, 2.9), stripMat);
-      strip.position.set(t * 0.84, 0.44, 0);
-      group.add(strip);
+    /* --- امضای نور عقب: نوار یک‌تکه + دو تیغهٔ عمودی --- */
+    box(1.28, 0.055, 0.10, tailMat, 0, 0.425, 1.665);
+    for (var tv = -1; tv <= 1; tv += 2) {
+      box(0.36, 0.06, 0.10, tailMat, tv * 0.36, 0.60, 1.628);
+      box(0.035, 0.20, 0.07, tailMat, tv * 0.545, 0.525, 1.660);
     }
 
-    var glow = new THREE.Mesh(
-      new THREE.PlaneGeometry(2.9, 4.2),
-      new THREE.MeshBasicMaterial({
-        map: glowTexture(neon),
-        color: neon,
-        transparent: true,
-        opacity: isPlayer ? 0.85 : 0.55,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false
-      })
-    );
-    glow.rotation.x = -Math.PI / 2;
-    glow.position.y = 0.05;
+    var tailGlow = glowSprite(tailColor, 0.55);
+    tailGlow.position.set(0, 0.585, 1.78);
+    tailGlow.scale.set(2.6, 1.1, 1);
+    group.add(tailGlow);
+
+    /* --- اگزوزها --- */
+    for (var e = -1; e <= 1; e += 2) {
+      var pipe = new THREE.Mesh(A.exhaust, metal);
+      pipe.position.set(e * 0.30, 0.315, 1.60);
+      group.add(pipe);
+
+      var flame = glowSprite(0x7ee8ff, 0.4);
+      flame.position.set(e * 0.30, 0.315, 1.72);
+      flame.scale.set(0.45, 0.45, 1);
+      group.add(flame);
+      flames.push(flame);
+    }
+
+    /* ================= جزئیات مدرن بدنه ================= */
+
+    /* ۱) امضای نور روز روی نوک کاپوت (دو نوار باریک) */
+    box(0.86, 0.020, 0.055, neonMat, 0, 0.503, -1.450);
+    box(0.54, 0.012, 0.030, headMat, 0, 0.512, -1.462);
+
+    /* ۲) دریچه‌های کاپوت با شیار نورانی */
+    for (var hv = -1; hv <= 1; hv += 2) {
+      box(0.28, 0.026, 0.22, carbon, hv * 0.30, 0.574, -1.080);
+      box(0.22, 0.012, 0.10, neonMat, hv * 0.30, 0.588, -1.080);
+    }
+
+    /* ۳) تیغهٔ کناری (سایدبلید) با خط نئونی */
+    for (var sb = -1; sb <= 1; sb += 2) {
+      box(0.16, 0.19, 0.52, carbon, sb * 0.790, 0.500, 0.400);
+      box(0.020, 0.045, 0.42, neonMat, sb * 0.876, 0.530, 0.400);
+    }
+
+    /* ۴) بال عقب: تیغه‌های کناری + لبهٔ نئونی */
+    for (var we = -1; we <= 1; we += 2) {
+      box(0.032, 0.205, 0.45, carbon, we * 0.655, 1.130, 1.360);
+      box(0.016, 0.150, 0.030, neonMat, we * 0.678, 1.130, 1.145);
+    }
+
+    /* ۵) دیفیوزر عقب با پره‌های عمودی */
+    for (var df = -2; df <= 2; df++) {
+      box(0.026, 0.22, 0.36, carbon, df * 0.235, 0.170, 1.420);
+    }
+
+    /* ۶) لبهٔ نئونی دور قوس چرخ‌ها */
+    if (!A.archGlow) {
+      A.archGlow = new THREE.TorusGeometry(0.392, 0.015, 6, 20, Math.PI);
+      A.archGlow.rotateY(Math.PI / 2);
+    }
+    for (var wg = -1; wg <= 1; wg += 2) {
+      for (var wz = -1; wz <= 1; wz += 2) {
+        add(new THREE.Mesh(A.archGlow, neonMat),
+            wg * (0.76 + 0.05), 0.30, wz * 1.06);
+      }
+    }
+
+    /* ۷) بالهٔ کوسه‌ای روی درپوش موتور */
+    box(0.055, 0.13, 0.24, carbon, 0, 1.030, 1.080);
+    box(0.014, 0.10, 0.020, neonMat, 0, 1.048, 0.975);
+
+    /* --- نور زیر ماشین --- */
+    var glow = new THREE.Mesh(A.under, new THREE.MeshBasicMaterial({
+      map: glowTexture(neon),
+      color: neon,
+      transparent: true,
+      opacity: isPlayer ? 0.9 : 0.58,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    }));
+    glow.position.y = 0.045;
     group.add(glow);
 
-    return { group: group, glow: glow };
+    /* --- افکت‌های مخصوص ماشین بازیکن --- */
+    if (isPlayer) {
+      box(0.15, 0.07, 0.13, carbon, -0.85, 0.70, -0.60);
+      box(0.15, 0.07, 0.13, carbon, 0.85, 0.70, -0.60);
+
+      for (var b = -1; b <= 1; b += 2) {
+        var beam = new THREE.Mesh(A.beam, new THREE.MeshBasicMaterial({
+          map: glowTexture(0xbff4ff),
+          color: 0xbff4ff,
+          transparent: true,
+          opacity: 0.22,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false
+        }));
+        beam.position.set(b * 0.45, 0.07, -4.4);
+        group.add(beam);
+        beams.push(beam);
+      }
+    }
+
+    var parts = { wheels: wheels, flames: flames, beams: beams, tailGlow: tailGlow };
+    group.userData.parts = parts;
+
+    return { group: group, glow: glow, parts: parts };
+  }
+
+  /* چرخش چرخ‌ها و فرمان جلو */
+  function animateCar(parts, dz, steer) {
+    if (!parts) { return; }
+    for (var i = 0; i < parts.wheels.length; i++) {
+      var w = parts.wheels[i];
+      if (w.userData.spin) { w.userData.spin.rotation.x -= dz * 0.85; }
+      if (i < 2) { w.rotation.y = steer * 0.55; }
+    }
   }
 
   function initPlayer() {
-    var car = buildCar(0x12204a, 0x22e6ff, true);
+    var car = buildCar(0x101c46, 0x22e6ff, true);
     player = car.group;
+    playerParts = car.parts;
     player.position.set(0, 0, 0);
     scene.add(player);
   }
@@ -644,6 +916,7 @@
       obstacles.push({
         group: car.group,
         glow: car.glow,
+        parts: car.parts,
         x: x,
         z: z,
         pz: z,
@@ -768,6 +1041,8 @@
     moveDust(dz);
     updateBursts(dt, 0);
 
+    if (playerParts) { animateCar(playerParts, CFG.menuSpeed * dt, 0); }
+
     if (player && state.phase === 'start') {
       var target = Math.sin(performance.now() / 2600) * 1.4;
       player.position.x += (target - player.position.x) * Math.min(1, dt * 2.2);
@@ -795,6 +1070,7 @@
       o.pz = o.z;
       o.z += dz;
       o.group.position.z = o.z;
+      if (o.parts) { animateCar(o.parts, dz, 0); }
       if (o.z > CFG.killZ + 10) {
         releaseCar(o);
         obstacles.splice(i, 1);
@@ -868,6 +1144,21 @@
 
     var t = performance.now() / 1000;
     p.y = Math.sin(t * 11) * 0.018;
+
+    if (playerParts) {
+      animateCar(playerParts, state.speed * dt, lean);
+
+      var boost = L.clamp(
+        (state.speed - CFG.baseSpeed) / (CFG.maxSpeed - CFG.baseSpeed), 0, 1
+      );
+      for (var f = 0; f < playerParts.flames.length; f++) {
+        var fl = playerParts.flames[f];
+        fl.scale.set(0.34 + boost * 0.5 + Math.random() * 0.1,
+          0.34 + boost * 0.66, 1);
+        fl.material.opacity = 0.3 + boost * 0.55;
+      }
+      playerParts.tailGlow.material.opacity = 0.45 + boost * 0.35;
+    }
   }
 
   function updateCamera(dt) {
@@ -879,12 +1170,12 @@
     }
     var px = player.position.x;
     camera.position.x += (px * 0.32 - camera.position.x) * Math.min(1, dt * 6);
-    camera.position.y = 3.6 + Math.sin(performance.now() / 900) * 0.05;
+    camera.position.y = 3.05 + Math.sin(performance.now() / 900) * 0.05;
     if (shake > 0) {
       camera.position.x += (Math.random() - 0.5) * shake;
       camera.position.y += (Math.random() - 0.5) * shake;
     }
-    camera.lookAt(px * 0.2, 1.15, -17);
+    camera.lookAt(px * 0.2, 1.05, -16);
   }
 
   /* ------------------------------------------------------------------ */
@@ -1214,6 +1505,7 @@
         scene: scene,
         camera: camera,
         player: player,
+        playerParts: playerParts,
         obstacles: obstacles,
         coinList: coinList,
         buildings: buildings,
