@@ -1,0 +1,1241 @@
+/* مسابقه نئونی — موتور بازی بر پایهٔ Three.js (نسخهٔ UMD، فایل محلی) */
+(function () {
+  'use strict';
+
+  var L = window.NeonLogic;
+  var THREE = window.THREE;
+
+  var $ = function (id) { return document.getElementById(id); };
+
+  var CFG = {
+    laneWidth: 2.35,
+    roadHalf: 5.4,
+    fogNear: 26,
+    fogFar: 190,
+    baseSpeed: 44,
+    maxSpeed: 142,
+    speedRamp: 0.66,
+    spawnZ: -185,
+    killZ: 16,
+    playerHalfW: 0.78,
+    playerHalfD: 1.5,
+    menuSpeed: 24
+  };
+
+  var NEON = [0x22e6ff, 0xff2fd0, 0x9a5cff, 0x4dff9e, 0xffd85e, 0xff6b3d];
+  var BUILDING_COUNT = 32;
+  var DASH_GAP = 6.5;
+  var DASH_COUNT = 40;
+
+  /* ------------------------------------------------------------------ */
+  /* DOM                                                                 */
+  /* ------------------------------------------------------------------ */
+  var canvas = $('scene');
+  var screens = { loading: $('loading'), start: $('start'), over: $('over') };
+  var hud = $('hud');
+  var controls = $('controls');
+  var flash = $('flash');
+
+  var hudScore = $('hud-score');
+  var hudCoins = $('hud-coins');
+  var hudSpeed = $('hud-speed');
+
+  var loadFill = $('load-fill');
+  var loadText = $('load-text');
+
+  var startBest = $('start-best');
+  var overScore = $('over-score');
+  var overCoins = $('over-coins');
+  var overDist = $('over-dist');
+  var overBest = $('over-best');
+  var newRecord = $('new-record');
+
+  /* ------------------------------------------------------------------ */
+  /* حافظهٔ بهترین امتیاز                                               */
+  /* ------------------------------------------------------------------ */
+  function pickStorage() {
+    try {
+      var ls = window.localStorage;
+      ls.setItem('__nr_test__', '1');
+      ls.removeItem('__nr_test__');
+      return ls;
+    } catch (e) {
+      var mem = {};
+      return {
+        getItem: function (k) { return Object.prototype.hasOwnProperty.call(mem, k) ? mem[k] : null; },
+        setItem: function (k, v) { mem[k] = String(v); },
+        removeItem: function (k) { delete mem[k]; }
+      };
+    }
+  }
+  var STORE = pickStorage();
+
+  /* ------------------------------------------------------------------ */
+  /* وضعیت بازی                                                         */
+  /* ------------------------------------------------------------------ */
+  var state = {
+    phase: 'loading',      // loading | start | playing | over
+    lane: 1,
+    speed: CFG.baseSpeed,
+    distance: 0,
+    coins: 0,
+    elapsed: 0,
+    best: 0,
+    shake: 0,
+    lastScore: 0,
+    hudTimer: 0
+  };
+
+  /* ------------------------------------------------------------------ */
+  /* سه‌بعدی                                                             */
+  /* ------------------------------------------------------------------ */
+  var renderer = null;
+  var scene = null;
+  var camera = null;
+  var player = null;
+
+  var buildings = [];
+  var dashes = [];
+  var obstacles = [];
+  var coinList = [];
+  var bursts = [];
+
+  var carPool = [];
+  var coinPool = [];
+  var carPoolIndex = 0;
+
+  var speedLines = null;
+  var speedLineData = [];
+  var dust = null;
+  var dustData = [];
+
+  var buildingMats = [];
+  var stripMats = [];
+  var glowCache = {};
+  var coinGeo = null;
+  var coinMat = null;
+  var boxGeo = null;
+
+  var spawnTimer = 0;
+  var coinTimer = 0;
+
+  /* ------------------------------------------------------------------ */
+  /* بافت‌های تولیدشده با Canvas                                        */
+  /* ------------------------------------------------------------------ */
+  function glowTexture(color) {
+    var key = 'g' + color;
+    if (glowCache[key]) { return glowCache[key]; }
+    var size = 128;
+    var c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    var g = c.getContext('2d');
+    var hex = '#' + ('000000' + color.toString(16)).slice(-6);
+    var grad = g.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+    grad.addColorStop(0, 'rgba(255,255,255,0.95)');
+    grad.addColorStop(0.25, hex);
+    grad.addColorStop(0.6, hex);
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    g.globalAlpha = 1;
+    g.fillStyle = grad;
+    g.fillRect(0, 0, size, size);
+    var tex = new THREE.CanvasTexture(c);
+    glowCache[key] = tex;
+    return tex;
+  }
+
+  function makeWindowTexture() {
+    var w = 64;
+    var h = 128;
+    var c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    var g = c.getContext('2d');
+    g.fillStyle = '#07050f';
+    g.fillRect(0, 0, w, h);
+
+    var colors = [
+      'rgba(255,214,120,',
+      'rgba(120,235,255,',
+      'rgba(255,130,230,',
+      'rgba(160,255,210,'
+    ];
+    var cols = 5;
+    var rows = 11;
+    var cw = w / cols;
+    var ch = h / rows;
+    for (var r = 0; r < rows; r++) {
+      for (var col = 0; col < cols; col++) {
+        if (Math.random() < 0.44) {
+          var cc = colors[Math.floor(Math.random() * colors.length)];
+          var alpha = (0.4 + Math.random() * 0.6).toFixed(2);
+          g.fillStyle = cc + alpha + ')';
+          g.fillRect(Math.floor(col * cw) + 2, Math.floor(r * ch) + 2, Math.max(1, Math.floor(cw) - 4), Math.max(1, Math.floor(ch) - 4));
+        }
+      }
+    }
+    var tex = new THREE.CanvasTexture(c);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    return tex;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* ساخت اجزای صحنه                                                    */
+  /* ------------------------------------------------------------------ */
+  function initRenderer() {
+    renderer = new THREE.WebGLRenderer({
+      canvas: canvas,
+      antialias: true,
+      alpha: false,
+      powerPreference: 'high-performance'
+    });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.8));
+    renderer.setSize(window.innerWidth, window.innerHeight, false);
+    if (THREE.SRGBColorSpace && 'outputColorSpace' in renderer) {
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+    } else if (THREE.sRGBEncoding && 'outputEncoding' in renderer) {
+      renderer.outputEncoding = THREE.sRGBEncoding;
+    }
+  }
+
+  function initScene() {
+    scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x05030d);
+    scene.fog = new THREE.Fog(0x08050f, CFG.fogNear, CFG.fogFar);
+
+    camera = new THREE.PerspectiveCamera(68, window.innerWidth / Math.max(1, window.innerHeight), 0.1, 700);
+    camera.position.set(0, 3.6, 7.2);
+    camera.lookAt(0, 1.1, -18);
+
+    scene.add(new THREE.HemisphereLight(0x9c86ff, 0x160a2a, 1.2));
+    var dirLight = new THREE.DirectionalLight(0xbfe9ff, 0.8);
+    dirLight.position.set(-6, 15, 8);
+    scene.add(dirLight);
+
+    var l1 = new THREE.PointLight(0x22e6ff, 2.4, 26, 2);
+    l1.position.set(-3.4, 1.6, 3.2);
+    scene.add(l1);
+    var l2 = new THREE.PointLight(0xff2fd0, 2.4, 26, 2);
+    l2.position.set(3.4, 1.6, 3.2);
+    scene.add(l2);
+
+    /* زمین و جاده */
+    var ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(460, 760),
+      new THREE.MeshBasicMaterial({ color: 0x090614 })
+    );
+    ground.rotation.x = -Math.PI / 2;
+    ground.position.set(0, -0.03, -320);
+    scene.add(ground);
+
+    var road = new THREE.Mesh(
+      new THREE.PlaneGeometry(CFG.roadHalf * 2, 760),
+      new THREE.MeshBasicMaterial({ color: 0x171130 })
+    );
+    road.rotation.x = -Math.PI / 2;
+    road.position.set(0, 0, -320);
+    scene.add(road);
+
+    /* نوارهای نئون لبهٔ جاده */
+    for (var s = -1; s <= 1; s += 2) {
+      var color = s < 0 ? 0x22e6ff : 0xff2fd0;
+      var strip = new THREE.Mesh(
+        new THREE.BoxGeometry(0.22, 0.16, 760),
+        new THREE.MeshBasicMaterial({ color: color })
+      );
+      strip.position.set(s * (CFG.roadHalf - 0.11), 0.08, -320);
+      scene.add(strip);
+
+      var glow = new THREE.Mesh(
+        new THREE.PlaneGeometry(2.6, 120),
+        new THREE.MeshBasicMaterial({
+          map: glowTexture(color),
+          transparent: true,
+          opacity: 0.32,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false
+        })
+      );
+      glow.rotation.x = -Math.PI / 2;
+      glow.position.set(s * (CFG.roadHalf - 0.6), 0.02, -46);
+      scene.add(glow);
+    }
+
+    /* خط‌چین جداکنندهٔ لاین‌ها */
+    boxGeo = new THREE.BoxGeometry(1, 1, 1);
+    var dashMat = new THREE.MeshBasicMaterial({ color: 0xd7e6ff, transparent: true, opacity: 0.5 });
+    for (var b = -1; b <= 1; b += 2) {
+      var bx = b * (CFG.laneWidth / 2);
+      for (var i = 0; i < DASH_COUNT; i++) {
+        var dash = new THREE.Mesh(boxGeo, dashMat);
+        dash.scale.set(0.11, 0.03, 2.3);
+        var z = 6 - i * DASH_GAP;
+        dash.position.set(bx, 0.03, z);
+        scene.add(dash);
+        dashes.push({ mesh: dash, z: z });
+      }
+    }
+  }
+
+  function initSky() {
+    /* ستاره‌ها */
+    var starCount = 700;
+    var starPos = new Float32Array(starCount * 3);
+    for (var i = 0; i < starCount; i++) {
+      starPos[i * 3] = (Math.random() - 0.5) * 900;
+      starPos[i * 3 + 1] = 18 + Math.random() * 210;
+      starPos[i * 3 + 2] = -520 + Math.random() * 470;
+    }
+    var starGeo = new THREE.BufferGeometry();
+    starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+    var starMat = new THREE.PointsMaterial({
+      color: 0xd8e4ff,
+      size: 1.9,
+      sizeAttenuation: true,
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false,
+      fog: false
+    });
+    scene.add(new THREE.Points(starGeo, starMat));
+
+    /* ماه */
+    var moonMat = new THREE.MeshBasicMaterial({ color: 0xfff3c6, fog: false });
+    var moon = new THREE.Mesh(new THREE.CircleGeometry(13, 40), moonMat);
+    moon.position.set(-74, 82, -340);
+    scene.add(moon);
+
+    var moonGlow = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTexture(0xfff0b0),
+      color: 0xfff4cc,
+      transparent: true,
+      opacity: 0.55,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      fog: false
+    }));
+    moonGlow.position.copy(moon.position);
+    moonGlow.scale.set(95, 95, 1);
+    scene.add(moonGlow);
+  }
+
+  function initBuildings() {
+    for (var i = 0; i < 3; i++) {
+      var tex = makeWindowTexture();
+      buildingMats.push(new THREE.MeshBasicMaterial({ map: tex, color: 0x9fd8ff }));
+      buildingMats.push(new THREE.MeshBasicMaterial({ map: tex, color: 0xc0a8ff }));
+    }
+    for (var n = 0; n < NEON.length; n++) {
+      stripMats.push(new THREE.MeshBasicMaterial({ color: NEON[n] }));
+    }
+
+    for (var k = 0; k < BUILDING_COUNT; k++) {
+      var group = new THREE.Group();
+      var box = new THREE.Mesh(boxGeo, buildingMats[k % buildingMats.length]);
+      var strip = new THREE.Mesh(boxGeo, stripMats[k % stripMats.length]);
+      group.add(box);
+      group.add(strip);
+      scene.add(group);
+
+      var item = { group: group, box: box, strip: strip, x: 0, z: 0, h: 20, side: 1 };
+      placeBuilding(item);
+      item.z = 30 - Math.random() * 380;
+      group.position.set(item.x, 0, item.z);
+      buildings.push(item);
+    }
+  }
+
+  function placeBuilding(item) {
+    var side = Math.random() < 0.5 ? -1 : 1;
+    var w = 6 + Math.random() * 7;
+    var h = 10 + Math.random() * 34;
+    var d = 6 + Math.random() * 11;
+    var offset = CFG.roadHalf + 5 + Math.random() * 13;
+
+    item.side = side;
+    item.h = h;
+    item.x = side * (offset + w / 2);
+
+    item.box.scale.set(w, h, d);
+    item.box.position.set(0, h / 2, 0);
+    item.box.material = buildingMats[Math.floor(Math.random() * buildingMats.length)];
+
+    item.strip.scale.set(0.22, 0.34, d * 0.94);
+    item.strip.position.set(-side * (w / 2 + 0.12), h * (0.55 + Math.random() * 0.38), 0);
+    item.strip.material = stripMats[Math.floor(Math.random() * stripMats.length)];
+
+    item.group.position.x = item.x;
+    item.group.rotation.y = side < 0 ? 0 : Math.PI;
+    return item;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* ماشین‌ها                                                            */
+  /* ------------------------------------------------------------------ */
+  function buildCar(bodyColor, neon, isPlayer) {
+    var group = new THREE.Group();
+
+    var bodyMat = new THREE.MeshPhongMaterial({
+      color: bodyColor,
+      shininess: 90,
+      specular: 0x8fa8ff,
+      emissive: new THREE.Color(neon).multiplyScalar(0.16)
+    });
+
+    var body = new THREE.Mesh(new THREE.BoxGeometry(1.66, 0.44, 3.2), bodyMat);
+    body.position.y = 0.54;
+    group.add(body);
+
+    var nose = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.26, 0.9), bodyMat);
+    nose.position.set(0, 0.44, -1.62);
+    group.add(nose);
+
+    var cabin = new THREE.Mesh(
+      new THREE.BoxGeometry(1.3, 0.4, 1.45),
+      new THREE.MeshPhongMaterial({ color: 0x0a1024, shininess: 150, specular: 0xaad4ff, emissive: 0x0b1a33 })
+    );
+    cabin.position.set(0, 0.94, 0.15);
+    group.add(cabin);
+
+    var spoiler = new THREE.Mesh(new THREE.BoxGeometry(1.54, 0.09, 0.34), bodyMat);
+    spoiler.position.set(0, 1.0, 1.46);
+    group.add(spoiler);
+
+    var headMat = new THREE.MeshBasicMaterial({ color: 0xeafcff });
+    var tailColor = isPlayer ? 0xff2f5f : 0xff2fd0;
+    var tailMat = new THREE.MeshBasicMaterial({ color: tailColor });
+    for (var s = -1; s <= 1; s += 2) {
+      var head = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.14, 0.1), headMat);
+      head.position.set(s * 0.5, 0.58, -1.64);
+      group.add(head);
+
+      var tail = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.12, 0.1), tailMat);
+      tail.position.set(s * 0.5, 0.62, 1.62);
+      group.add(tail);
+    }
+
+    var stripMat = new THREE.MeshBasicMaterial({ color: neon });
+    for (var t = -1; t <= 1; t += 2) {
+      var strip = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.1, 2.9), stripMat);
+      strip.position.set(t * 0.84, 0.44, 0);
+      group.add(strip);
+    }
+
+    var glow = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.9, 4.2),
+      new THREE.MeshBasicMaterial({
+        map: glowTexture(neon),
+        color: neon,
+        transparent: true,
+        opacity: isPlayer ? 0.85 : 0.55,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      })
+    );
+    glow.rotation.x = -Math.PI / 2;
+    glow.position.y = 0.05;
+    group.add(glow);
+
+    return { group: group, glow: glow };
+  }
+
+  function initPlayer() {
+    var car = buildCar(0x12204a, 0x22e6ff, true);
+    player = car.group;
+    player.position.set(0, 0, 0);
+    scene.add(player);
+  }
+
+  function acquireCar() {
+    var car = carPool.pop();
+    if (!car) {
+      var color = NEON[carPoolIndex % NEON.length];
+      var bodyColors = [0x2a1038, 0x10203f, 0x3a1020, 0x1b2f1a, 0x33204a, 0x0f2a38];
+      car = buildCar(bodyColors[carPoolIndex % bodyColors.length], color, false);
+      carPoolIndex++;
+      scene.add(car.group);
+    }
+    car.group.visible = true;
+    return car;
+  }
+
+  function releaseCar(entry) {
+    entry.group.visible = false;
+    entry.group.position.set(0, -60, 0);
+    carPool.push({ group: entry.group, glow: entry.glow });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* سکه‌ها                                                              */
+  /* ------------------------------------------------------------------ */
+  function buildCoin() {
+    var group = new THREE.Group();
+    var coin = new THREE.Mesh(coinGeo, coinMat);
+    group.add(coin);
+
+    var halo = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTexture(0xffd85e),
+      color: 0xffeaa8,
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    }));
+    halo.scale.set(2.2, 2.2, 1);
+    group.add(halo);
+
+    return group;
+  }
+
+  function acquireCoin() {
+    var g = coinPool.pop();
+    if (!g) {
+      g = buildCoin();
+      scene.add(g);
+    }
+    g.visible = true;
+    return g;
+  }
+
+  function releaseCoin(entry) {
+    entry.group.visible = false;
+    entry.group.position.set(0, -60, 0);
+    coinPool.push(entry.group);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* افکت‌ها: خط سرعت، ذرات نور، جرقهٔ سکه                            */
+  /* ------------------------------------------------------------------ */
+  function initSpeedLines() {
+    var count = 88;
+    var positions = new Float32Array(count * 6);
+    speedLineData = [];
+    for (var i = 0; i < count; i++) {
+      var side = Math.random() < 0.5 ? -1 : 1;
+      speedLineData.push({
+        x: side * (3.6 + Math.random() * 12),
+        y: 0.4 + Math.random() * 7.5,
+        z: -215 + Math.random() * 225,
+        len: 4 + Math.random() * 10
+      });
+    }
+    var geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    var mat = new THREE.LineBasicMaterial({
+      color: 0x9ff6ff,
+      transparent: true,
+      opacity: 0.0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      fog: false
+    });
+    speedLines = new THREE.LineSegments(geo, mat);
+    speedLines.frustumCulled = false;
+    scene.add(speedLines);
+    writeSpeedLines();
+  }
+
+  function writeSpeedLines() {
+    if (!speedLines) { return; }
+    var attr = speedLines.geometry.attributes.position;
+    var arr = attr.array;
+    for (var i = 0; i < speedLineData.length; i++) {
+      var d = speedLineData[i];
+      var o = i * 6;
+      arr[o] = d.x;
+      arr[o + 1] = d.y;
+      arr[o + 2] = d.z;
+      arr[o + 3] = d.x;
+      arr[o + 4] = d.y;
+      arr[o + 5] = d.z + d.len;
+    }
+    attr.needsUpdate = true;
+  }
+
+  function initDust() {
+    var count = 220;
+    var positions = new Float32Array(count * 3);
+    dustData = [];
+    for (var i = 0; i < count; i++) {
+      dustData.push({
+        x: (Math.random() - 0.5) * 36,
+        y: 0.2 + Math.random() * 7,
+        z: -215 + Math.random() * 230
+      });
+    }
+    var geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    var mat = new THREE.PointsMaterial({
+      color: 0xbfe9ff,
+      size: 0.3,
+      transparent: true,
+      opacity: 0.8,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    });
+    dust = new THREE.Points(geo, mat);
+    dust.frustumCulled = false;
+    scene.add(dust);
+    writeDust();
+  }
+
+  function writeDust() {
+    if (!dust) { return; }
+    var attr = dust.geometry.attributes.position;
+    var arr = attr.array;
+    for (var i = 0; i < dustData.length; i++) {
+      arr[i * 3] = dustData[i].x;
+      arr[i * 3 + 1] = dustData[i].y;
+      arr[i * 3 + 2] = dustData[i].z;
+    }
+    attr.needsUpdate = true;
+  }
+
+  function spawnBurst(x, y, z, color) {
+    var sprite = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTexture(color),
+      color: color,
+      transparent: true,
+      opacity: 1,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false
+    }));
+    sprite.position.set(x, y, z);
+    sprite.scale.set(1.6, 1.6, 1);
+    scene.add(sprite);
+    bursts.push({ sprite: sprite, life: 0, max: 0.42, x: x, z: z });
+  }
+
+  function updateBursts(dt, dz) {
+    for (var i = bursts.length - 1; i >= 0; i--) {
+      var b = bursts[i];
+      b.life += dt;
+      var t = Math.min(1, b.life / b.max);
+      var s = 1.6 + t * 4.2;
+      b.sprite.scale.set(s, s, 1);
+      b.sprite.material.opacity = 1 - t;
+      b.sprite.position.z += dz;
+      if (t >= 1) {
+        scene.remove(b.sprite);
+        b.sprite.material.dispose();
+        bursts.splice(i, 1);
+      }
+    }
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* تولید مانع و سکه                                                   */
+  /* ------------------------------------------------------------------ */
+  function spawnObstacle() {
+    var taken = [];
+    var count = Math.random() < 0.26 ? 2 : 1;
+    for (var i = 0; i < count; i++) {
+      var lane = L.pickFreeLane(taken);
+      if (lane < 0) { break; }
+      taken.push(lane);
+
+      var car = acquireCar();
+      var x = L.laneX(lane, CFG.laneWidth);
+      var z = CFG.spawnZ - i * 9;
+      car.group.position.set(x, 0, z);
+      car.group.rotation.y = Math.PI;
+
+      obstacles.push({
+        group: car.group,
+        glow: car.glow,
+        x: x,
+        z: z,
+        pz: z,
+        hw: 0.82,
+        hd: 1.68
+      });
+    }
+  }
+
+  function spawnCoinRow() {
+    var lane = L.pickFreeLane([]);
+    var x = L.laneX(lane, CFG.laneWidth);
+    var n = 3 + Math.floor(Math.random() * 5);
+    for (var i = 0; i < n; i++) {
+      var g = acquireCoin();
+      var z = CFG.spawnZ - i * 2.7;
+      g.position.set(x, 0.9, z);
+      coinList.push({
+        group: g,
+        x: x,
+        z: z,
+        pz: z,
+        phase: Math.random() * Math.PI * 2,
+        hw: 0.62,
+        hd: 0.72
+      });
+    }
+  }
+
+  function clearWorldObjects() {
+    var i;
+    for (i = 0; i < obstacles.length; i++) { releaseCar(obstacles[i]); }
+    obstacles.length = 0;
+    for (i = 0; i < coinList.length; i++) { releaseCoin(coinList[i]); }
+    coinList.length = 0;
+    for (i = bursts.length - 1; i >= 0; i--) {
+      scene.remove(bursts[i].sprite);
+      bursts[i].sprite.material.dispose();
+    }
+    bursts.length = 0;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* حرکت دنیا                                                          */
+  /* ------------------------------------------------------------------ */
+  function moveBuildings(dz) {
+    for (var i = 0; i < buildings.length; i++) {
+      var b = buildings[i];
+      b.z += dz;
+      if (b.z > 40) {
+        placeBuilding(b);
+        b.z -= 380 + Math.random() * 60;
+      }
+      b.group.position.z = b.z;
+    }
+  }
+
+  function moveDashes(dz) {
+    var span = DASH_GAP * DASH_COUNT;
+    for (var i = 0; i < dashes.length; i++) {
+      var d = dashes[i];
+      d.z += dz;
+      if (d.z > 12) { d.z -= span; }
+      d.mesh.position.z = d.z;
+    }
+  }
+
+  function moveSpeedLines(dz, speed) {
+    if (!speedLines) { return; }
+    var wrap = 240;
+    for (var i = 0; i < speedLineData.length; i++) {
+      var d = speedLineData[i];
+      d.z += dz * 1.5;
+      if (d.z > 14) { d.z -= wrap; }
+    }
+    var t = L.clamp((speed - CFG.baseSpeed) / (CFG.maxSpeed - CFG.baseSpeed), 0, 1);
+    speedLines.material.opacity = 0.06 + t * 0.4;
+    writeSpeedLines();
+  }
+
+  function moveDust(dz) {
+    if (!dust) { return; }
+    for (var i = 0; i < dustData.length; i++) {
+      var d = dustData[i];
+      d.z += dz * 1.15;
+      if (d.z > 14) {
+        d.z -= 240;
+        d.x = (Math.random() - 0.5) * 36;
+        d.y = 0.2 + Math.random() * 7;
+      }
+    }
+    writeDust();
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* حلقهٔ بازی                                                          */
+  /* ------------------------------------------------------------------ */
+  var lastFrame = 0;
+
+  function loop(now) {
+    requestAnimationFrame(loop);
+    if (!lastFrame) { lastFrame = now; }
+    var dt = (now - lastFrame) / 1000;
+    lastFrame = now;
+    if (!isFinite(dt) || dt <= 0) { return; }
+    dt = Math.min(dt, 0.05);
+
+    if (state.phase === 'playing') {
+      updatePlaying(dt);
+    } else {
+      updateMenu(dt);
+    }
+    updateCamera(dt);
+    renderer.render(scene, camera);
+  }
+
+  function updateMenu(dt) {
+    var dz = CFG.menuSpeed * dt;
+    moveBuildings(dz);
+    moveDashes(dz);
+    moveSpeedLines(dz, CFG.baseSpeed);
+    moveDust(dz);
+    updateBursts(dt, 0);
+
+    if (player && state.phase === 'start') {
+      var target = Math.sin(performance.now() / 2600) * 1.4;
+      player.position.x += (target - player.position.x) * Math.min(1, dt * 2.2);
+      player.position.y = Math.sin(performance.now() / 700) * 0.025;
+      player.rotation.z = L.clamp((target - player.position.x) * 0.25, -0.12, 0.12);
+    }
+  }
+
+  function updatePlaying(dt) {
+    state.elapsed += dt;
+    state.speed = L.speedAt(state.elapsed, CFG.baseSpeed, CFG.maxSpeed, CFG.speedRamp);
+    state.distance += state.speed * dt * 0.9;
+
+    var dz = state.speed * dt;
+
+    moveBuildings(dz);
+    moveDashes(dz);
+    moveSpeedLines(dz, state.speed);
+    moveDust(dz);
+    updateBursts(dt, dz);
+
+    /* موانع */
+    for (var i = obstacles.length - 1; i >= 0; i--) {
+      var o = obstacles[i];
+      o.pz = o.z;
+      o.z += dz;
+      o.group.position.z = o.z;
+      if (o.z > CFG.killZ + 10) {
+        releaseCar(o);
+        obstacles.splice(i, 1);
+      }
+    }
+
+    /* سکه‌ها */
+    var t = performance.now() / 1000;
+    for (var j = coinList.length - 1; j >= 0; j--) {
+      var c = coinList[j];
+      c.pz = c.z;
+      c.z += dz;
+      c.group.position.z = c.z;
+      c.group.position.y = 0.9 + Math.sin(t * 3 + c.phase) * 0.12;
+      c.group.rotation.y += dt * 3.4;
+      if (c.z > CFG.killZ + 6) {
+        releaseCoin(c);
+        coinList.splice(j, 1);
+      }
+    }
+
+    updatePlayer(dt);
+
+    /* برخورد */
+    var px = player.position.x;
+    for (var k = 0; k < obstacles.length; k++) {
+      if (sweptHit(obstacles[k], px, CFG.playerHalfW, CFG.playerHalfD)) {
+        crash(obstacles[k]);
+        return;
+      }
+    }
+    for (var m = coinList.length - 1; m >= 0; m--) {
+      var co = coinList[m];
+      if (sweptHit(co, px, CFG.playerHalfW, CFG.playerHalfD)) {
+        collectCoin(co, m);
+      }
+    }
+
+    /* تولید آیتم‌های تازه */
+    spawnTimer -= dt;
+    if (spawnTimer <= 0) {
+      spawnObstacle();
+      spawnTimer = L.spawnInterval(state.speed) * (0.82 + Math.random() * 0.45);
+    }
+    coinTimer -= dt;
+    if (coinTimer <= 0) {
+      spawnCoinRow();
+      coinTimer = L.coinInterval(state.speed) * (0.85 + Math.random() * 0.5);
+    }
+
+    updateHud(dt);
+  }
+
+  /* برخورد جاروبی تا در سرعت بالا از داخل اجسام رد نشویم */
+  function sweptHit(obj, px, playerHalfW, playerHalfD) {
+    if (Math.abs(obj.x - px) >= obj.hw + playerHalfW) { return false; }
+    var lo = Math.min(obj.z, obj.pz);
+    var hi = Math.max(obj.z, obj.pz);
+    return lo - playerHalfD < 0 && hi + playerHalfD > 0;
+  }
+
+  function updatePlayer(dt) {
+    var targetX = L.laneX(state.lane, CFG.laneWidth);
+    var p = player.position;
+    p.x += (targetX - p.x) * Math.min(1, dt * 10);
+    if (Math.abs(targetX - p.x) < 0.004) { p.x = targetX; }
+
+    var lean = L.clamp((targetX - p.x) * 0.45, -0.6, 0.6);
+    player.rotation.z = -lean * 0.3;
+    player.rotation.y = -lean * 0.22;
+
+    var t = performance.now() / 1000;
+    p.y = Math.sin(t * 11) * 0.018;
+  }
+
+  function updateCamera(dt) {
+    if (!camera || !player) { return; }
+    var shake = 0;
+    if (state.shake > 0) {
+      state.shake = Math.max(0, state.shake - dt);
+      shake = state.shake * 0.9;
+    }
+    var px = player.position.x;
+    camera.position.x += (px * 0.32 - camera.position.x) * Math.min(1, dt * 6);
+    camera.position.y = 3.6 + Math.sin(performance.now() / 900) * 0.05;
+    if (shake > 0) {
+      camera.position.x += (Math.random() - 0.5) * shake;
+      camera.position.y += (Math.random() - 0.5) * shake;
+    }
+    camera.lookAt(px * 0.2, 1.15, -17);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* امتیاز و پایان                                                     */
+  /* ------------------------------------------------------------------ */
+  function currentScore() {
+    return L.scoreFrom(state.distance, state.coins);
+  }
+
+  function updateHud(dt) {
+    state.hudTimer -= dt;
+    if (state.hudTimer > 0) { return; }
+    state.hudTimer = 0.08;
+    hudScore.textContent = L.toFaNumber(currentScore());
+    hudCoins.textContent = L.toFaNumber(state.coins);
+    hudSpeed.textContent = L.toFaNumber(L.speedToKmh(state.speed));
+  }
+
+  function collectCoin(coin, index) {
+    state.coins += 1;
+    spawnBurst(coin.x, 1.0, coin.z, 0xffd85e);
+    releaseCoin(coin);
+    coinList.splice(index, 1);
+    hudCoins.textContent = L.toFaNumber(state.coins);
+  }
+
+  function crash() {
+    if (state.phase !== 'playing') { return; }
+    state.phase = 'over';
+    state.shake = 0.5;
+    state.lastScore = currentScore();
+
+    flash.classList.add('on');
+    window.setTimeout(function () { flash.classList.remove('on'); }, 170);
+
+    spawnBurst(player.position.x, 1.0, 0, 0xff4d6a);
+    spawnBurst(player.position.x, 1.2, -1.2, 0xffd85e);
+
+    var prevBest = L.readBest(STORE, L.BEST_KEY);
+    state.best = L.writeBest(STORE, L.BEST_KEY, state.lastScore);
+
+    window.setTimeout(function () { showGameOver(prevBest); }, 620);
+  }
+
+  function showGameOver(prevBest) {
+    overScore.textContent = L.toFaNumber(state.lastScore);
+    overCoins.textContent = L.toFaNumber(state.coins);
+    overDist.textContent = L.toFaNumber(Math.floor(state.distance)) + ' متر';
+    overBest.textContent = L.toFaNumber(state.best);
+    startBest.textContent = L.toFaNumber(state.best);
+
+    if (state.lastScore > prevBest && state.lastScore > 0) {
+      newRecord.classList.remove('hidden');
+    } else {
+      newRecord.classList.add('hidden');
+    }
+
+    hud.classList.add('hidden');
+    controls.classList.add('hidden');
+    showScreen('over');
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* جریان صفحه‌ها و کنترل‌ها                                            */
+  /* ------------------------------------------------------------------ */
+  function showScreen(name) {
+    Object.keys(screens).forEach(function (key) {
+      var el = screens[key];
+      if (key === name) {
+        el.classList.remove('hidden');
+        el.classList.remove('fade-out');
+      } else {
+        el.classList.add('hidden');
+        el.classList.remove('fade-out');
+      }
+    });
+  }
+
+  function startGame() {
+    clearWorldObjects();
+    state.phase = 'playing';
+    state.lane = 1;
+    state.speed = CFG.baseSpeed;
+    state.distance = 0;
+    state.coins = 0;
+    state.elapsed = 0;
+    state.shake = 0;
+    state.hudTimer = 0;
+    spawnTimer = 0.85;
+    coinTimer = 0.5;
+
+    if (player) {
+      player.position.x = 0;
+      player.rotation.set(0, 0, 0);
+    }
+
+    showScreen(null);
+    hud.classList.remove('hidden');
+    controls.classList.remove('hidden');
+    hudScore.textContent = '۰';
+    hudCoins.textContent = '۰';
+    hudSpeed.textContent = L.toFaNumber(L.speedToKmh(state.speed));
+  }
+
+  function goToMenu() {
+    clearWorldObjects();
+    state.phase = 'start';
+    state.distance = 0;
+    state.coins = 0;
+    state.elapsed = 0;
+    state.shake = 0;
+    if (player) {
+      player.position.x = 0;
+      player.rotation.set(0, 0, 0);
+    }
+    hud.classList.add('hidden');
+    controls.classList.add('hidden');
+    startBest.textContent = L.toFaNumber(L.readBest(STORE, L.BEST_KEY));
+    showScreen('start');
+  }
+
+  function moveLeft() {
+    if (state.phase !== 'playing') { return; }
+    state.lane = L.clampLane(state.lane - 1);
+  }
+
+  function moveRight() {
+    if (state.phase !== 'playing') { return; }
+    state.lane = L.clampLane(state.lane + 1);
+  }
+
+  var HAS_POINTER = ('onpointerdown' in window);
+
+  function bindEvents() {
+    window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', function () {
+      window.setTimeout(onResize, 220);
+    });
+
+    window.addEventListener('keydown', function (e) {
+      var k = e.key;
+      if (k === 'ArrowLeft' || k === 'a' || k === 'A') {
+        moveLeft();
+        e.preventDefault();
+      } else if (k === 'ArrowRight' || k === 'd' || k === 'D') {
+        moveRight();
+        e.preventDefault();
+      } else if (k === 'Enter' || k === ' ' || k === 'Spacebar') {
+        if (state.phase === 'start' || state.phase === 'over') {
+          startGame();
+          e.preventDefault();
+        }
+      }
+    });
+
+    /* لمس/کلیک روی صفحه */
+    var ptr = { x: 0, y: 0, time: 0, active: false };
+
+    function down(x, y) {
+      ptr.active = true;
+      ptr.x = x;
+      ptr.y = y;
+      ptr.time = performance.now();
+    }
+
+    function up(x, y) {
+      if (!ptr.active) { return; }
+      ptr.active = false;
+      if (state.phase !== 'playing') { return; }
+      var dx = x - ptr.x;
+      var dy = y - ptr.y;
+      var elapsed = performance.now() - ptr.time;
+
+      if (Math.abs(dx) > 28 && Math.abs(dx) > Math.abs(dy)) {
+        if (dx > 0) { moveRight(); } else { moveLeft(); }
+        return;
+      }
+      if (elapsed < 800 && Math.abs(dx) < 28) {
+        if (x < window.innerWidth / 2) { moveLeft(); } else { moveRight(); }
+      }
+    }
+
+    if (HAS_POINTER) {
+      canvas.addEventListener('pointerdown', function (e) {
+        down(e.clientX, e.clientY);
+      });
+      canvas.addEventListener('pointerup', function (e) {
+        up(e.clientX, e.clientY);
+      });
+      canvas.addEventListener('pointercancel', function () { ptr.active = false; });
+    } else {
+      canvas.addEventListener('touchstart', function (e) {
+        var t = e.changedTouches[0];
+        if (t) { down(t.clientX, t.clientY); }
+        e.preventDefault();
+      }, { passive: false });
+      canvas.addEventListener('touchend', function (e) {
+        var t = e.changedTouches[0];
+        if (t) { up(t.clientX, t.clientY); }
+        e.preventDefault();
+      }, { passive: false });
+      canvas.addEventListener('mousedown', function (e) { down(e.clientX, e.clientY); });
+      canvas.addEventListener('mouseup', function (e) { up(e.clientX, e.clientY); });
+    }
+
+    /* دکمه‌های روی صفحه */
+    bindPad('btn-left', moveLeft);
+    bindPad('btn-right', moveRight);
+
+    $('btn-start').addEventListener('click', startGame);
+    $('btn-again').addEventListener('click', startGame);
+    $('btn-menu').addEventListener('click', goToMenu);
+  }
+
+  function bindPad(id, action) {
+    var btn = $(id);
+    if (!btn) { return; }
+    var handler = function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      action();
+    };
+    if (HAS_POINTER) {
+      btn.addEventListener('pointerdown', handler);
+    } else {
+      btn.addEventListener('touchstart', handler, { passive: false });
+      btn.addEventListener('mousedown', handler);
+    }
+  }
+
+  function onResize() {
+    if (!renderer || !camera) { return; }
+    var w = window.innerWidth;
+    var h = Math.max(1, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.8));
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* لودینگ                                                             */
+  /* ------------------------------------------------------------------ */
+  var sceneReady = false;
+  var loadStart = 0;
+  var loadingDone = false;
+
+  function setLoadProgress(p) {
+    var pct = Math.round(L.clamp(p, 0, 1) * 100);
+    loadFill.style.width = pct + '%';
+    loadText.textContent = 'در حال بارگذاری… ' + L.toFaNumber(pct) + '٪';
+  }
+
+  function tickLoading(now) {
+    if (loadingDone) { return; }
+    if (!loadStart) { loadStart = now; }
+    var t = (now - loadStart) / 2300;
+
+    /* نوار پیشرفت نرم با easing */
+    var eased = 1 - Math.pow(1 - Math.min(1, Math.max(0, t)), 2.1);
+    var p = eased;
+    if (!sceneReady) { p = Math.min(0.9, p); }
+    else if (t > 0.55) { p = Math.min(1, eased + 0.2); }
+
+    setLoadProgress(p);
+
+    if (p >= 1 && sceneReady) {
+      finishLoading();
+      return;
+    }
+    requestAnimationFrame(tickLoading);
+  }
+
+  function finishLoading() {
+    if (loadingDone) { return; }
+    loadingDone = true;
+    setLoadProgress(1);
+    var el = screens.loading;
+    el.classList.add('fade-out');
+    window.setTimeout(function () {
+      el.classList.add('hidden');
+      startBest.textContent = L.toFaNumber(L.readBest(STORE, L.BEST_KEY));
+      showScreen('start');
+    }, 620);
+  }
+
+  function fail(message) {
+    loadText.textContent = message;
+    loadFill.style.background = 'linear-gradient(90deg,#ff5c7a,#ff2fd0)';
+    loadFill.style.width = '100%';
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* بوت                                                                */
+  /* ------------------------------------------------------------------ */
+  function boot() {
+    if (!L) {
+      fail('فایل منطق بازی پیدا نشد.');
+      return;
+    }
+    if (!THREE) {
+      fail('کتابخانهٔ سه‌بعدی بارگذاری نشد.');
+      return;
+    }
+
+    try {
+      coinGeo = new THREE.TorusGeometry(0.42, 0.12, 8, 20);
+      coinMat = new THREE.MeshBasicMaterial({ color: 0xffe066 });
+
+      initRenderer();
+      initScene();
+      initBuildings();
+      initSky();
+      initPlayer();
+      initSpeedLines();
+      initDust();
+      bindEvents();
+
+      state.best = L.readBest(STORE, L.BEST_KEY);
+      startBest.textContent = L.toFaNumber(state.best);
+      sceneReady = true;
+
+      /* قلاب تست/دیباگ (بی‌ضرر برای بازیکن) */
+      window.NeonRaceDebug = {
+        state: state,
+        config: CFG,
+        scene: scene,
+        camera: camera,
+        player: player,
+        obstacles: obstacles,
+        coinList: coinList,
+        buildings: buildings,
+        startGame: startGame,
+        goToMenu: goToMenu,
+        crash: crash,
+        score: currentScore,
+        scoreFrom: L.scoreFrom
+      };
+    } catch (err) {
+      fail('اجرای بازی روی این مرورگر ممکن نشد.');
+      if (window.console && console.error) { console.error(err); }
+      return;
+    }
+
+    requestAnimationFrame(loop);
+    requestAnimationFrame(tickLoading);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+}());
