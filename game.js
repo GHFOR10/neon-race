@@ -71,6 +71,173 @@
   var STORE = pickStorage();
 
   /* ------------------------------------------------------------------ */
+  /* صدا — کاملاً با Web Audio API ساخته می‌شود (بدون فایل صوتی خارجی)   */
+  /* ------------------------------------------------------------------ */
+  var AudioCtor = window.AudioContext || window.webkitAudioContext || null;
+  var actx = null;
+  var masterGain = null;
+  var noiseBuf = null;
+  var soundOn = true;          /* وضعیت دکمهٔ صدا */
+  var audioUnlocked = false;   /* فقط بعد از لمس دکمهٔ «شروع بازی» روشن می‌شود */
+  var soundBtn = null;
+  var sfxCount = { lane: 0, coin: 0, crash: 0, start: 0, toggle: 0 };
+
+  function initAudio() {
+    if (actx || !AudioCtor) { return actx; }
+    try {
+      actx = new AudioCtor();
+      masterGain = actx.createGain();
+      masterGain.gain.value = soundOn ? 0.55 : 0;
+      masterGain.connect(actx.destination);
+    } catch (e) {
+      actx = null;
+      masterGain = null;
+    }
+    return actx;
+  }
+
+  function unlockAudio() {
+    var ctx = initAudio();
+    if (!ctx) { return false; }
+    if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+      try { ctx.resume(); } catch (e) { /* بی‌صدا */ }
+    }
+    audioUnlocked = true;
+    applySoundState();
+    return true;
+  }
+
+  function canPlay() {
+    return !!(soundOn && audioUnlocked && actx && actx.state !== 'closed');
+  }
+
+  function applySoundState() {
+    if (masterGain && actx) {
+      var t = actx.currentTime;
+      var target = soundOn ? 0.55 : 0;
+      try {
+        masterGain.gain.cancelScheduledValues(t);
+        masterGain.gain.setValueAtTime(masterGain.gain.value, t);
+        masterGain.gain.linearRampToValueAtTime(target, t + 0.05);
+      } catch (e) {
+        masterGain.gain.value = target;
+      }
+    }
+    if (!soundBtn) { soundBtn = $('btn-sound'); }
+    if (soundBtn) {
+      soundBtn.textContent = soundOn ? 'صدا: روشن' : 'صدا: خاموش';
+      if (typeof soundBtn.setAttribute === 'function') {
+        soundBtn.setAttribute('aria-pressed', soundOn ? 'true' : 'false');
+      }
+      if (soundBtn.classList) { soundBtn.classList.toggle('off', !soundOn); }
+    }
+  }
+
+  function audioNow() {
+    return actx ? actx.currentTime : 0;
+  }
+
+  /* یک نُت کوتاه با پوشش حمله/افت سریع */
+  function pulse(freq, freq2, dur, peak, type, when) {
+    var t0 = audioNow() + (when || 0);
+    var osc = actx.createOscillator();
+    var g = actx.createGain();
+    osc.type = type || 'sine';
+    osc.frequency.setValueAtTime(Math.max(20, freq), t0);
+    if (freq2 && freq2 !== freq) {
+      osc.frequency.exponentialRampToValueAtTime(Math.max(20, freq2), t0 + dur);
+    }
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak), t0 + Math.min(0.02, dur * 0.2));
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    osc.connect(g);
+    g.connect(masterGain);
+    osc.start(t0);
+    osc.stop(t0 + dur + 0.03);
+    osc.onended = function () {
+      try { osc.disconnect(); g.disconnect(); } catch (e) { /* بی‌صدا */ }
+    };
+  }
+
+  function makeNoise() {
+    if (noiseBuf) { return noiseBuf; }
+    var len = Math.max(1, Math.floor(actx.sampleRate * 0.6));
+    noiseBuf = actx.createBuffer(1, len, actx.sampleRate);
+    var d = noiseBuf.getChannelData(0);
+    for (var i = 0; i < len; i++) { d[i] = Math.random() * 2 - 1; }
+    return noiseBuf;
+  }
+
+  /* انفجار نویزی با فیلتر رفت‌وبرگشتی */
+  function noiseBurst(dur, f0, f1, peak, q, when, filterType) {
+    var t0 = audioNow() + (when || 0);
+    var src = actx.createBufferSource();
+    src.buffer = makeNoise();
+    var filt = actx.createBiquadFilter();
+    filt.type = filterType || 'bandpass';
+    filt.Q.value = q || 1;
+    filt.frequency.setValueAtTime(Math.max(20, f0), t0);
+    filt.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t0 + dur);
+    var g = actx.createGain();
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak), t0 + Math.min(0.015, dur * 0.25));
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    src.connect(filt);
+    filt.connect(g);
+    g.connect(masterGain);
+    src.start(t0);
+    src.stop(t0 + dur + 0.02);
+    src.onended = function () {
+      try { src.disconnect(); filt.disconnect(); g.disconnect(); } catch (e) { /* بی‌صدا */ }
+    };
+  }
+
+  var Sfx = {
+    /* «ووش» کوتاه هنگام عوض کردن لاین */
+    lane: function () {
+      sfxCount.lane += 1;
+      if (!canPlay()) { return; }
+      noiseBurst(0.17, 2600, 520, 0.22, 1.2, 0, 'bandpass');
+    },
+    /* «دینگ» جمع کردن سکه */
+    coin: function () {
+      sfxCount.coin += 1;
+      if (!canPlay()) { return; }
+      pulse(1180, 1180, 0.12, 0.22, 'sine', 0);
+      pulse(1760, 1760, 0.16, 0.16, 'sine', 0.07);
+      pulse(2360, 2360, 0.10, 0.07, 'triangle', 0.12);
+    },
+    /* برخورد و انفجار کوتاه */
+    crash: function () {
+      sfxCount.crash += 1;
+      if (!canPlay()) { return; }
+      noiseBurst(0.42, 1800, 120, 0.5, 0.7, 0, 'lowpass');
+      pulse(150, 38, 0.45, 0.4, 'sawtooth', 0);
+      pulse(88, 30, 0.30, 0.3, 'square', 0.02);
+    },
+    /* بوق کوتاه شروع بازی */
+    start: function () {
+      sfxCount.start += 1;
+      if (!canPlay()) { return; }
+      pulse(392, 392, 0.14, 0.18, 'square', 0);
+      pulse(523, 523, 0.20, 0.16, 'square', 0.13);
+    },
+    /* تأیید شنیداری روشن شدن صدا */
+    toggle: function () {
+      sfxCount.toggle += 1;
+      if (!canPlay()) { return; }
+      pulse(880, 880, 0.08, 0.12, 'sine', 0);
+    }
+  };
+
+  function toggleSound() {
+    soundOn = !soundOn;
+    applySoundState();
+    if (soundOn) { Sfx.toggle(); }
+  }
+
+
+  /* ------------------------------------------------------------------ */
   /* وضعیت بازی                                                         */
   /* ------------------------------------------------------------------ */
   var state = {
@@ -1196,6 +1363,7 @@
 
   function collectCoin(coin, index) {
     state.coins += 1;
+    Sfx.coin();
     spawnBurst(coin.x, 1.0, coin.z, 0xffd85e);
     releaseCoin(coin);
     coinList.splice(index, 1);
@@ -1207,6 +1375,7 @@
     state.phase = 'over';
     state.shake = 0.5;
     state.lastScore = currentScore();
+    Sfx.crash();
 
     flash.classList.add('on');
     window.setTimeout(function () { flash.classList.remove('on'); }, 170);
@@ -1235,6 +1404,7 @@
 
     hud.classList.add('hidden');
     controls.classList.add('hidden');
+    if (soundBtn) { soundBtn.classList.add('hidden'); }
     showScreen('over');
   }
 
@@ -1275,6 +1445,10 @@
     showScreen(null);
     hud.classList.remove('hidden');
     controls.classList.remove('hidden');
+    if (soundBtn) { soundBtn.classList.remove('hidden'); }
+    unlockAudio();
+    applySoundState();
+    Sfx.start();
     hudScore.textContent = '۰';
     hudCoins.textContent = '۰';
     hudSpeed.textContent = L.toFaNumber(L.speedToKmh(state.speed));
@@ -1293,18 +1467,25 @@
     }
     hud.classList.add('hidden');
     controls.classList.add('hidden');
+    if (soundBtn) { soundBtn.classList.add('hidden'); }
     startBest.textContent = L.toFaNumber(L.readBest(STORE, L.BEST_KEY));
     showScreen('start');
   }
 
   function moveLeft() {
     if (state.phase !== 'playing') { return; }
-    state.lane = L.clampLane(state.lane - 1);
+    var next = L.clampLane(state.lane - 1);
+    if (next === state.lane) { return; }
+    state.lane = next;
+    Sfx.lane();
   }
 
   function moveRight() {
     if (state.phase !== 'playing') { return; }
-    state.lane = L.clampLane(state.lane + 1);
+    var next = L.clampLane(state.lane + 1);
+    if (next === state.lane) { return; }
+    state.lane = next;
+    Sfx.lane();
   }
 
   var HAS_POINTER = ('onpointerdown' in window);
@@ -1384,6 +1565,18 @@
     /* دکمه‌های روی صفحه */
     bindPad('btn-left', moveLeft);
     bindPad('btn-right', moveRight);
+
+    soundBtn = $('btn-sound');
+    if (soundBtn) {
+      soundBtn.addEventListener('click', function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleSound();
+      });
+      applySoundState();
+      /* در منو دکمهٔ صدا دیده نمی‌شود؛ فقط داخل بازی معنا دارد */
+      if (state.phase !== 'playing') { soundBtn.classList.add('hidden'); }
+    }
 
     $('btn-start').addEventListener('click', startGame);
     $('btn-again').addEventListener('click', startGame);
@@ -1512,6 +1705,13 @@
         startGame: startGame,
         goToMenu: goToMenu,
         crash: crash,
+        audio: {
+          counts: sfxCount,
+          isOn: function () { return soundOn; },
+          isUnlocked: function () { return audioUnlocked; },
+          hasContext: function () { return !!actx; },
+          toggle: toggleSound
+        },
         score: currentScore,
         scoreFrom: L.scoreFrom
       };
