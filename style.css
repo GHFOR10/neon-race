@@ -530,3 +530,124 @@ html, body {
   .load-fill::after { animation: none; }
   .dev-name { animation: none; }
 }
+/* Neon Race FX polish */
+:root {
+  --fx-cyan: #18f5ff;
+  --fx-pink: #ff27d4;
+  --fx-purple: #8b48ff;
+  --fx-glass: rgba(10, 12, 40, .58);
+  --fx-line: rgba(67, 240, 255, .55);
+}
+
+body {
+  background: #07051b;
+  isolation: isolate;
+}
+
+body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  pointer-events: none;
+  background:
+    repeating-linear-gradient(to bottom, rgba(255,255,255,.025) 0, rgba(255,255,255,.025) 1px, transparent 1px, transparent 4px),
+    radial-gradient(ellipse at center, transparent 45%, rgba(3, 2, 17, .5) 100%);
+  mix-blend-mode: screen;
+  opacity: .48;
+}
+
+#hud, .hud, .game-hud, .hud-panel, .score-panel, .stats,
+.pill, .hud-pill, .stat, .badge {
+  border: 1px solid rgba(43, 239, 255, .48);
+  background: linear-gradient(135deg, rgba(11, 28, 58, .72), rgba(42, 8, 72, .56));
+  box-shadow: 0 0 12px rgba(0, 222, 255, .18), inset 0 0 18px rgba(157, 26, 255, .12);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  text-shadow: 0 0 8px currentColor;
+}
+
+.pill, .hud-pill, .stat, .badge {
+  border-radius: 999px;
+  padding: .42em .82em;
+}
+
+#startScreen, #start-screen, .start-screen,
+#overScreen, #gameOver, .game-over, .over-screen,
+.overlay, .modal, .screen-panel {
+  background:
+    linear-gradient(135deg, rgba(8, 14, 43, .78), rgba(45, 5, 68, .68)),
+    radial-gradient(circle at 50% 0, rgba(0, 240, 255, .12), transparent 55%);
+  border: 1px solid rgba(83, 241, 255, .55);
+  box-shadow: 0 0 28px rgba(16, 221, 255, .2), 0 0 70px rgba(255, 24, 205, .12), inset 0 0 30px rgba(90, 24, 190, .16);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-radius: 20px;
+}
+
+h1, .title, .game-title, .logo {
+  color: #f4eaff;
+  text-shadow: 0 0 5px #fff, 0 0 14px var(--fx-cyan), 0 0 30px var(--fx-pink);
+  animation: fx-title-pulse 3.2s ease-in-out infinite alternate;
+}
+
+button, .btn, .start-button, .restart-button {
+  color: #fff;
+  border: 1px solid rgba(154, 255, 255, .85);
+  border-radius: 12px;
+  background: linear-gradient(110deg, #087fbc, #7229b9 52%, #d51a98);
+  box-shadow: 0 0 12px rgba(0, 237, 255, .48), 0 0 24px rgba(255, 22, 207, .22), inset 0 1px rgba(255,255,255,.35);
+  text-shadow: 0 0 7px #fff;
+  transition: transform .14s ease, filter .14s ease, box-shadow .14s ease;
+}
+
+button:hover, .btn:hover, .start-button:hover, .restart-button:hover {
+  filter: brightness(1.22);
+  transform: translateY(-2px) scale(1.035);
+  box-shadow: 0 0 18px rgba(0, 237, 255, .72), 0 0 34px rgba(255, 22, 207, .35);
+}
+
+button:active, .btn:active, .start-button:active, .restart-button:active {
+  transform: scale(.96);
+}
+
+#loading, #loadingScreen, .loading-screen, .loader-screen {
+  background: radial-gradient(circle at center, rgba(39, 20, 89, .82), rgba(4, 4, 22, .96));
+  color: #c9fbff;
+  text-shadow: 0 0 10px var(--fx-cyan);
+}
+
+#soundButton, #soundBtn, .sound-button, .sound-btn {
+  border: 1px solid rgba(255, 61, 215, .7);
+  background: rgba(17, 15, 54, .72);
+  box-shadow: 0 0 12px rgba(255, 32, 211, .42);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.touch-pad, .touch-controls, .touch-button, .control-pad, .left-pad, .right-pad {
+  border: 1px solid rgba(28, 239, 255, .58);
+  background: linear-gradient(145deg, rgba(8, 47, 75, .62), rgba(71, 10, 86, .58));
+  box-shadow: 0 0 14px rgba(0, 229, 255, .26), inset 0 0 12px rgba(255, 35, 205, .12);
+  backdrop-filter: blur(9px);
+  -webkit-backdrop-filter: blur(9px);
+  transition: transform .12s ease, background .12s ease;
+}
+
+.touch-pad:active, .touch-controls:active, .touch-button:active,
+.control-pad:active, .left-pad:active, .right-pad:active {
+  transform: scale(.91);
+  background: rgba(29, 202, 218, .38);
+}
+
+@keyframes fx-title-pulse {
+  from { filter: brightness(.9); }
+  to { filter: brightness(1.25); }
+}
+
+/* اصلاح اندازهٔ HUD */
+#hud .pill { flex: 0 1 150px; padding: 6px 10px; border-radius: 16px; }
+#hud { border: none; background: none; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
+#hud .pill { height: 54px; max-height: 54px; justify-content: center; gap: 0; }
+#hud .pill-label { font-size: 11px; line-height: 1.2; }
+#hud .pill-value { font-size: 18px; line-height: 1.2; }
